@@ -94,7 +94,8 @@ The engine shuffles `choices` on every render. `answer` must exactly match one o
   choices: ["Staphylococcus aureus", "Streptococcus pneumoniae", "Escherichia coli", "Salmonella enterica"]
 }
 ```
-`answers` lists every correct choice, each matching an entry in `choices`. The student ticks any number of choices and presses Check; the question is all-or-nothing (every correct choice and nothing else). `answer` is still required — join the correct choices with ` | `. Commas are fine inside a choice because `answers` is an array, not a delimited string. Works in both the quiz and learn engines (`isSelectMultiple` / `gradeSelection` in `lib/quiz.ts`). 
+`answers` lists every correct choice, each matching an entry in `choices`. The student ticks any number of choices and presses Check; the question is all-or-nothing (every correct choice and nothing else). `answer` is still required — join the correct choices with ` | `. Commas are fine inside a choice because `answers` is an array, not a delimited string. Works in both the quiz and learn engines (`isSelectMultiple` / `gradeSelection` in `lib/quiz.ts`).
+
 **Database sets.** `questions.answers` (nullable `jsonb`) holds the same list. A row is select-multiple when `question_type = 'multiple_choice'`, `choices` is set and `answers` is a non-empty array; `answer` holds the correct choices joined with ` | `. The set builder has a "Select all that apply" toggle, and saving through it (or the admin API) validates that every entry in `answers` is one of the choices. To add one by hand:
 
 ```sql
