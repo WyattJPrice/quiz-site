@@ -60,6 +60,28 @@ Add a `choices` array. The answer must be one of the choices (exact string). The
 - Include 3–4 choices (one correct, rest plausible distractors)
 - The correct answer must exactly match the `answer` field after normalization
 
+### 4. Select multiple ("select all that apply")
+
+Add `choices` plus an `answers` array listing every correct choice. The student ticks any number of choices and presses **Check Answer**. Grading is all-or-nothing: every correct choice must be picked and nothing else. `answer` is still required; join the correct choices with ` | `.
+
+```ts
+{
+  cat: "Common Bacteria",
+  question: "Which of these are gram-positive bacteria?",
+  answer: "Staphylococcus aureus | Streptococcus pneumoniae",
+  answers: ["Staphylococcus aureus", "Streptococcus pneumoniae"],
+  choices: [
+    "Staphylococcus aureus",
+    "Streptococcus pneumoniae",
+    "Escherichia coli",
+    "Salmonella enterica"
+  ]
+}
+```
+
+- Every entry in `answers` must exactly match an entry in `choices` after normalization
+- Use 4–6 choices; the prompt reads "Select all that apply", so don't state how many are correct
+
 ---
 
 ## Grading (fill-in-the-blank only)

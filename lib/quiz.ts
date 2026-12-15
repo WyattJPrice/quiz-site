@@ -1,3 +1,5 @@
+import type { Question } from '@/data/types';
+
 export function shuffle<T>(arr: T[]): T[] {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
@@ -78,6 +80,40 @@ export function isFuzzyMatch(
     if (editDistance(u, o) <= threshold) return true;
   }
   return false;
+}
+
+/** True for a "select all that apply" question: choices plus a list of correct ones. */
+export function isSelectMultiple(q: Pick<Question, 'choices' | 'answers'>): boolean {
+  return !!q.choices && Array.isArray(q.answers) && q.answers.length > 0;
+}
+
+export interface SelectionGrade {
+  isCorrect: boolean;
+  /** Selected choices that are correct. */
+  hits: string[];
+  /** Selected choices that are not correct. */
+  wrongPicks: string[];
+  /** Correct choices the student left unselected. */
+  misses: string[];
+}
+
+/**
+ * Grades a select-multiple answer. Credit is all-or-nothing: every correct
+ * choice has to be picked and nothing else. Choices are compared the same way
+ * single-answer choices are, after `normalize`.
+ */
+export function gradeSelection(selected: string[], correct: string[]): SelectionGrade {
+  const correctSet = new Set(correct.map(normalize));
+  const pickedSet = new Set(selected.map(normalize));
+  const hits = selected.filter((c) => correctSet.has(normalize(c)));
+  const wrongPicks = selected.filter((c) => !correctSet.has(normalize(c)));
+  const misses = correct.filter((c) => !pickedSet.has(normalize(c)));
+  return {
+    isCorrect: wrongPicks.length === 0 && misses.length === 0,
+    hits,
+    wrongPicks,
+    misses,
+  };
 }
 
 export function getPermutations<T>(arr: T[]): T[][] {

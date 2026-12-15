@@ -54,6 +54,7 @@ interface Question {
   question: string;  // sentence with __________ for each blank
   answer: string;    // single answer, or comma-separated for multiple blanks
   choices?: string[]; // present → multiple-choice mode (single correct answer)
+  answers?: string[]; // with choices → select-multiple ("select all that apply")
 }
 ```
 
@@ -82,6 +83,18 @@ Alternate accepted spellings within one blank use `/`:
 }
 ```
 The engine shuffles `choices` on every render. `answer` must exactly match one of the choices (case-insensitive after normalization).
+
+### Select multiple (add `choices` and `answers`)
+```ts
+{
+  cat: "Common Bacteria",
+  question: "Which of these are gram-positive bacteria?",
+  answer: "Staphylococcus aureus | Streptococcus pneumoniae",  // display text only
+  answers: ["Staphylococcus aureus", "Streptococcus pneumoniae"],
+  choices: ["Staphylococcus aureus", "Streptococcus pneumoniae", "Escherichia coli", "Salmonella enterica"]
+}
+```
+`answers` lists every correct choice, each matching an entry in `choices`. The student ticks any number of choices and presses Check; the question is all-or-nothing (every correct choice and nothing else). `answer` is still required — join the correct choices with ` | `. Commas are fine inside a choice because `answers` is an array, not a delimited string. Works in both the quiz and learn engines (`isSelectMultiple` / `gradeSelection` in `lib/quiz.ts`). Sets stored in the database (admin builder, AI generator) only support single-answer choices for now.
 
 ## Grading logic (`lib/quiz.ts`)
 
