@@ -48,8 +48,9 @@ export async function GET(
     prompt: string;
     answer: string;
     choices: string[] | null;
+    answers: string[] | null;
   }>(
-    'SELECT question_type, category, prompt, answer, choices FROM questions WHERE study_set_id = $1 ORDER BY sort_order',
+    'SELECT question_type, category, prompt, answer, choices, answers FROM questions WHERE study_set_id = $1 ORDER BY sort_order',
     [id]
   );
 
@@ -68,6 +69,12 @@ export async function GET(
         prompt: q.prompt,
         answer: q.answer,
         ...(q.question_type === 'multiple_choice' && q.choices ? { choices: q.choices } : {}),
+        ...(q.question_type === 'multiple_choice' &&
+        q.choices &&
+        Array.isArray(q.answers) &&
+        q.answers.length > 0
+          ? { answers: q.answers }
+          : {}),
       })),
     },
   });

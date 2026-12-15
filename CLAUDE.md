@@ -94,7 +94,18 @@ The engine shuffles `choices` on every render. `answer` must exactly match one o
   choices: ["Staphylococcus aureus", "Streptococcus pneumoniae", "Escherichia coli", "Salmonella enterica"]
 }
 ```
-`answers` lists every correct choice, each matching an entry in `choices`. The student ticks any number of choices and presses Check; the question is all-or-nothing (every correct choice and nothing else). `answer` is still required — join the correct choices with ` | `. Commas are fine inside a choice because `answers` is an array, not a delimited string. Works in both the quiz and learn engines (`isSelectMultiple` / `gradeSelection` in `lib/quiz.ts`). Sets stored in the database (admin builder, AI generator) only support single-answer choices for now.
+`answers` lists every correct choice, each matching an entry in `choices`. The student ticks any number of choices and presses Check; the question is all-or-nothing (every correct choice and nothing else). `answer` is still required — join the correct choices with ` | `. Commas are fine inside a choice because `answers` is an array, not a delimited string. Works in both the quiz and learn engines (`isSelectMultiple` / `gradeSelection` in `lib/quiz.ts`). 
+**Database sets.** `questions.answers` (nullable `jsonb`) holds the same list. A row is select-multiple when `question_type = 'multiple_choice'`, `choices` is set and `answers` is a non-empty array; `answer` holds the correct choices joined with ` | `. The set builder has a "Select all that apply" toggle, and saving through it (or the admin API) validates that every entry in `answers` is one of the choices. To add one by hand:
+
+```sql
+INSERT INTO questions (study_set_id, sort_order, category, prompt, answer, question_type, choices, answers)
+VALUES ('<set uuid>', <next sort_order>, 'Common Bacteria', 'Which of these are gram-positive bacteria?',
+        'Staphylococcus aureus | Streptococcus pneumoniae', 'multiple_choice',
+        '["Staphylococcus aureus","Streptococcus pneumoniae","Escherichia coli","Salmonella enterica"]',
+        '["Staphylococcus aureus","Streptococcus pneumoniae"]');
+```
+
+`(study_set_id, sort_order)` is unique, and adding questions changes the set's question count, which resets any in-progress quiz round for that set. The AI generator does not produce select-multiple questions yet.
 
 ## Grading logic (`lib/quiz.ts`)
 

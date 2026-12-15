@@ -6,6 +6,8 @@ export interface IncomingQuestion {
   prompt: string;
   answer: string;
   choices?: string[];
+  /** Select-multiple: every correct choice. Only valid with multiple_choice. */
+  answers?: string[];
 }
 
 export interface ValidatedQuestion {
@@ -14,7 +16,12 @@ export interface ValidatedQuestion {
   prompt: string;
   answer: string;
   choices: string[] | null;
+  /** Correct choices for a select-multiple question; null for single-answer. */
+  answers: string[] | null;
 }
+
+/** What `answer` holds for a select-multiple question: the correct choices, joined. */
+export const ANSWERS_SEPARATOR = ' | ';
 
 function slugify(text: string): string {
   return text
@@ -36,15 +43,24 @@ export function validateQuestions(
     if (!q || typeof q.prompt !== 'string' || !q.prompt.trim()) {
       return { error: 'Each question needs a prompt' };
     }
-    if (typeof q.answer !== 'string' || !q.answer.trim()) {
+    const type = q.type === 'multiple_choice' ? 'multiple_choice' : 'fill_blank';
+    // A select-multiple question carries its correct choices in `answers`, and
+    // `answer` is derived from them below
+    const wantsSelectMultiple =
+      type === 'multiple_choice' && Array.isArray(q.answers) && q.answers.length > 0;
+    if (
+      !wantsSelectMultiple &&
+      (typeof q.answer !== 'string' || !q.answer.trim())
+    ) {
       return { error: `Question "${q.prompt.slice(0, 40)}" needs an answer` };
     }
-    const type = q.type === 'multiple_choice' ? 'multiple_choice' : 'fill_blank';
     const category =
       typeof q.category === 'string' && q.category.trim()
         ? q.category.trim().slice(0, 80)
         : 'General';
     let choices: string[] | null = null;
+    let answers: string[] | null = null;
+    let answer = typeof q.answer === 'string' ? q.answer.trim() : '';
     if (type === 'multiple_choice') {
       if (!Array.isArray(q.choices) || q.choices.length < 2) {
         return { error: `Multiple-choice question "${q.prompt.slice(0, 40)}" needs at least 2 choices` };
@@ -55,8 +71,17 @@ export function validateQuestions(
       if (choices.length < 2) {
         return { error: `Multiple-choice question "${q.prompt.slice(0, 40)}" needs at least 2 choices` };
       }
-      const answer = q.answer.trim();
-      if (!choices.includes(answer)) {
+      if (wantsSelectMultiple) {
+        const picked = (q.answers as unknown[])
+          .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+          .map((a) => a.trim());
+        const unique = [...new Set(picked)];
+        if (unique.length === 0 || unique.some((a) => !choices!.includes(a))) {
+          return { error: `Every correct answer must match one of the choices: "${q.prompt.slice(0, 40)}"` };
+        }
+        answers = unique;
+        answer = unique.join(ANSWERS_SEPARATOR);
+      } else if (!choices.includes(answer)) {
         return { error: `Answer must match one of the choices: "${q.prompt.slice(0, 40)}"` };
       }
     }
@@ -64,8 +89,9 @@ export function validateQuestions(
       question_type: type,
       category,
       prompt: q.prompt.trim(),
-      answer: q.answer.trim(),
+      answer,
       choices,
+      answers,
     });
   }
   if (out.length === 0) return { error: 'A set needs at least one question' };
@@ -176,8 +202,8 @@ async function insertQuestions(
   let i = 0;
   for (const q of questions) {
     await client.query(
-      `INSERT INTO questions (study_set_id, sort_order, category, prompt, answer, question_type, choices)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+      `INSERT INTO questions (study_set_id, sort_order, category, prompt, answer, question_type, choices, answers)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)`,
       [
         setId,
         i++,
@@ -186,6 +212,7 @@ async function insertQuestions(
         q.answer,
         q.question_type,
         q.choices ? JSON.stringify(q.choices) : null,
+        q.answers ? JSON.stringify(q.answers) : null,
       ]
     );
   }

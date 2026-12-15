@@ -69,8 +69,9 @@ export async function getStudySet(slug: string): Promise<StudySetContent | null>
     answer: string;
     question_type: string;
     choices: string[] | null;
+    answers: string[] | null;
   }>(
-    `SELECT category, prompt, answer, question_type, choices
+    `SELECT category, prompt, answer, question_type, choices, answers
      FROM questions
      WHERE study_set_id = (SELECT id FROM study_sets WHERE slug = $1)
      ORDER BY sort_order`,
@@ -81,6 +82,13 @@ export async function getStudySet(slug: string): Promise<StudySetContent | null>
     question: q.prompt,
     answer: q.answer,
     ...(q.question_type === 'multiple_choice' && q.choices ? { choices: q.choices } : {}),
+    // A list of correct choices makes it "select all that apply"
+    ...(q.question_type === 'multiple_choice' &&
+    q.choices &&
+    Array.isArray(q.answers) &&
+    q.answers.length > 0
+      ? { answers: q.answers }
+      : {}),
   }));
   return {
     id: r.id,
