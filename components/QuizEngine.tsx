@@ -4,7 +4,14 @@ import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Check, X, SlidersHorizontal } from 'lucide-react';
 import type { Question } from '@/data/types';
-import { shuffle, normalize, isFuzzyMatch, getPermutations } from '@/lib/quiz';
+import {
+  shuffle,
+  normalize,
+  isFuzzyMatch,
+  getPermutations,
+  isSelectMultiple,
+  gradeSelection,
+} from '@/lib/quiz';
 import {
   loadQuizSession,
   saveQuizSession,
@@ -19,7 +26,8 @@ import PeriodicTableMini from '@/components/PeriodicTableMini';
 import { Button } from '@/components/ui/button';
 
 type BlankState = 'neutral' | 'correct' | 'wrong';
-type ChoiceResult = 'correct' | 'wrong' | undefined;
+// 'missed' marks a correct choice the student left out of a select-multiple answer
+type ChoiceResult = 'correct' | 'wrong' | 'missed' | undefined;
 
 /**
  * Rebuilds a saved deck against the current question list. Returns null when the
@@ -87,6 +95,8 @@ export default function QuizEngine({
   // Multiple choice
   const [choicesOrder, setChoicesOrder] = useState<string[]>([]);
   const [choiceResults, setChoiceResults] = useState<Record<string, ChoiceResult>>({});
+  // Select-multiple: choices ticked so far, graded when the student hits Check
+  const [selected, setSelected] = useState<string[]>([]);
 
   // Feedback + animation
   const [feedbackType, setFeedbackType] = useState<'correct' | 'wrong' | null>(null);
@@ -123,9 +133,12 @@ export default function QuizEngine({
   const knownTerms = useMemo(() => {
     const terms = new Set<string>();
     questions.forEach((item) => {
-      item.answer.split(',').forEach((blank) =>
-        blank.split('/').forEach((opt) => terms.add(normalize(opt)))
-      );
+      // A select-multiple `answer` is display text, not blanks to split up
+      if (!isSelectMultiple(item)) {
+        item.answer.split(',').forEach((blank) =>
+          blank.split('/').forEach((opt) => terms.add(normalize(opt)))
+        );
+      }
       item.choices?.forEach((choice) => terms.add(normalize(choice)));
     });
     return terms;
@@ -140,7 +153,9 @@ export default function QuizEngine({
   const q = deck[idx];
   const answers = q?.answer.split(',') ?? [];
   const isChoice = !!q?.choices;
-  const isMulti = answers.length > 1;
+  const isSelectMulti = !!q && isSelectMultiple(q);
+  // Multiple blanks; a choice question's `answer` is never split into blanks
+  const isMulti = !isChoice && answers.length > 1;
   const trendSymbols = getTrendSymbols(q?.choices);
 
   // Initial mount — resume this device's saved session (if any) and populate
@@ -216,6 +231,7 @@ export default function QuizEngine({
     setInputValues(ans.map(() => ''));
     setBlankStates(ans.map((): BlankState => 'neutral'));
     setReveals(ans.map(() => false));
+    setSelected([]);
     if (q.choices) {
       setChoicesOrder(shuffle(q.choices));
       setChoiceResults({});
@@ -385,6 +401,53 @@ export default function QuizEngine({
     }
   }
 
+  function toggleChoice(choice: string) {
+    if (answered) return;
+    setSelected((prev) =>
+      prev.includes(choice) ? prev.filter((c) => c !== choice) : [...prev, choice]
+    );
+  }
+
+  function submitSelection() {
+    if (answered || selected.length === 0 || !q.answers) return;
+    setAnsweredAt(idx);
+    const grade = gradeSelection(selected, q.answers);
+    const correctSet = new Set(q.answers.map(normalize));
+
+    const newResults: Record<string, ChoiceResult> = {};
+    choicesOrder.forEach((c) => {
+      const isRight = correctSet.has(normalize(c));
+      if (selected.includes(c)) newResults[c] = isRight ? 'correct' : 'wrong';
+      else if (isRight) newResults[c] = 'missed';
+    });
+    setChoiceResults(newResults);
+    setAnswered(true);
+
+    if (grade.isCorrect) {
+      setScoreCorrect((s) => s + 1);
+      setCardClass('correct-state pop');
+      setFeedbackType('correct');
+      setFeedbackText('Correct!');
+      advanceTimer.current = setTimeout(nextQuestion, 900);
+    } else {
+      const parts: string[] = [];
+      if (grade.misses.length > 0) {
+        parts.push(
+          `you missed ${grade.misses.length} correct ${grade.misses.length === 1 ? 'answer' : 'answers'}`
+        );
+      }
+      if (grade.wrongPicks.length > 0) {
+        parts.push(
+          `${grade.wrongPicks.length} ${grade.wrongPicks.length === 1 ? 'pick was' : 'picks were'} wrong`
+        );
+      }
+      setScoreWrong((s) => s + 1);
+      setCardClass('wrong-state shake');
+      setFeedbackType('wrong');
+      setFeedbackText(`Not quite — ${parts.join(' and ')}.`);
+    }
+  }
+
   function handleChoiceClick(choice: string) {
     if (answered) return;
     setAnsweredAt(idx);
@@ -414,7 +477,10 @@ export default function QuizEngine({
 
   function checkAnswer() {
     if (answered) { nextQuestion(); return; }
-    if (isChoice) return;
+    if (isChoice) {
+      if (isSelectMulti) submitSelection();
+      return;
+    }
     setAnsweredAt(idx);
 
     const userVals = answers.map((_, i) => inputValues[i] ?? '');
@@ -494,6 +560,10 @@ export default function QuizEngine({
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Enter') return;
+      // A focused button already turns Enter into a click; handling it here too
+      // would run the action twice (Check, then Next, would skip a question)
+      const target = e.target;
+      if (target instanceof HTMLButtonElement && !target.disabled) return;
       if (stateRef.current.answered) {
         fnRef.current.nextQuestion();
         return;
@@ -726,7 +796,9 @@ export default function QuizEngine({
         />
         {trendSymbols && <PeriodicTableMini symbols={trendSymbols} />}
         <div className="mb-2.5 text-[11px] tracking-[0.12em] text-muted-foreground uppercase">
-          {isChoice
+          {isSelectMulti
+            ? 'Select all that apply:'
+            : isChoice
             ? 'Choose one:'
             : isMulti
             ? `Fill in all ${answers.length} blanks`
@@ -737,20 +809,57 @@ export default function QuizEngine({
           <div>
             {choicesOrder.map((choice, i) => {
               const r = choiceResults[choice];
+              const isPicked = isSelectMulti && selected.includes(choice);
               const cls =
                 r === 'correct'
                   ? 'border-correct bg-correct/10 text-correct'
                   : r === 'wrong'
                   ? 'border-wrong bg-wrong/10 text-wrong'
+                  : r === 'missed'
+                  ? 'border-dashed border-correct bg-background text-correct'
+                  : isPicked
+                  ? 'border-primary bg-primary/10'
                   : 'border-border bg-background hover:border-muted-foreground/60 hover:bg-accent';
               return (
                 <button
                   key={i}
-                  className={`mb-2 w-full border px-4 py-3.5 text-left text-sm transition-colors disabled:cursor-default ${cls}`}
-                  onClick={() => handleChoiceClick(choice)}
+                  className={`mb-2 w-full border px-4 py-3.5 text-left text-sm transition-colors disabled:cursor-default ${
+                    isSelectMulti ? 'flex items-center gap-3' : ''
+                  } ${cls}`}
+                  onClick={() =>
+                    isSelectMulti ? toggleChoice(choice) : handleChoiceClick(choice)
+                  }
                   disabled={answered}
+                  aria-pressed={isSelectMulti ? isPicked : undefined}
                 >
-                  {choice}
+                  {isSelectMulti && (
+                    <span
+                      aria-hidden
+                      className={`flex size-4 flex-shrink-0 items-center justify-center border ${
+                        r === 'correct'
+                          ? 'border-correct bg-correct'
+                          : r === 'wrong'
+                          ? 'border-wrong bg-wrong'
+                          : isPicked
+                          ? 'border-primary bg-primary'
+                          : 'border-border'
+                      }`}
+                    >
+                      {r === 'wrong' ? (
+                        <X className="size-2.5 text-white" strokeWidth={3.5} />
+                      ) : (
+                        (isPicked || r === 'correct') && (
+                          <Check className="size-2.5 text-white" strokeWidth={3.5} />
+                        )
+                      )}
+                    </span>
+                  )}
+                  <span className="flex-1">{choice}</span>
+                  {r === 'missed' && (
+                    <span className="flex-shrink-0 text-[11px] tracking-[0.1em] uppercase">
+                      Missed
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -809,8 +918,16 @@ export default function QuizEngine({
         <div className="mt-7 flex gap-3">
           <Button
             className="flex-1"
-            onClick={answered ? nextQuestion : isChoice ? undefined : checkAnswer}
-            disabled={!answered && isChoice}
+            onClick={
+              answered
+                ? nextQuestion
+                : isSelectMulti
+                ? submitSelection
+                : isChoice
+                ? undefined
+                : checkAnswer
+            }
+            disabled={!answered && isChoice && !(isSelectMulti && selected.length > 0)}
           >
             {answered
               ? idx < deck.length - 1

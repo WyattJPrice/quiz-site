@@ -3,6 +3,13 @@ export interface Question {
   question: string;
   answer: string;
   choices?: string[];
+  /**
+   * Select-multiple: the correct choices, each matching an entry in `choices`.
+   * When present (with `choices`) the question is "select all that apply" and
+   * is graded all-or-nothing. `answer` still has to be set; use the correct
+   * choices joined with " | " so it reads sensibly anywhere it is displayed.
+   */
+  answers?: string[];
 }
 
 export interface QuizMeta {

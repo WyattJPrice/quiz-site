@@ -4,7 +4,14 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { toast } from 'sonner';
 import { Check, X, SlidersHorizontal } from 'lucide-react';
 import type { Question } from '@/data/types';
-import { shuffle, normalize, isFuzzyMatch, getPermutations } from '@/lib/quiz';
+import {
+  shuffle,
+  normalize,
+  isFuzzyMatch,
+  getPermutations,
+  isSelectMultiple,
+  gradeSelection,
+} from '@/lib/quiz';
 import { generateChoices, getCorrectAnswer } from '@/lib/learn-algorithm';
 import {
   loadProgress,
@@ -30,7 +37,9 @@ export default function LearnEngine({ questions, slug }: Props) {
   const [mounted, setMounted] = useState(false);
   const [session, setSession] = useState<LearnSessionState | null>(null);
   const [choices, setChoices] = useState<string[]>([]);
-  const [choiceResult, setChoiceResult] = useState<Record<string, 'correct' | 'wrong'>>({});
+  const [choiceResult, setChoiceResult] = useState<Record<string, 'correct' | 'wrong' | 'missed'>>({});
+  // Select-multiple: choices ticked so far, graded when the student hits Check
+  const [selected, setSelected] = useState<string[]>([]);
   const [answered, setAnswered] = useState(false);
   const [cardClass, setCardClass] = useState('');
   const [complete, setComplete] = useState(false);
@@ -71,9 +80,12 @@ export default function LearnEngine({ questions, slug }: Props) {
   const knownTerms = useMemo(() => {
     const terms = new Set<string>();
     questions.forEach((item) => {
-      item.answer.split(',').forEach((blank) =>
-        blank.split('/').forEach((opt) => terms.add(normalize(opt)))
-      );
+      // A select-multiple `answer` is display text, not blanks to split up
+      if (!isSelectMultiple(item)) {
+        item.answer.split(',').forEach((blank) =>
+          blank.split('/').forEach((opt) => terms.add(normalize(opt)))
+        );
+      }
       item.choices?.forEach((choice) => terms.add(normalize(choice)));
     });
     return terms;
@@ -249,6 +261,7 @@ export default function LearnEngine({ questions, slug }: Props) {
       setChoices(generateChoices(q, questions));
     }
     setChoiceResult({});
+    setSelected([]);
     setAnswered(false);
     setCardClass('');
     const parts = q.choices ? [] : q.answer.split(',');
@@ -271,6 +284,36 @@ export default function LearnEngine({ questions, slug }: Props) {
     }
     setSession(updated);
     persist(updated);
+  }
+
+  function toggleChoice(choice: string) {
+    if (answered) return;
+    setSelected((prev) =>
+      prev.includes(choice) ? prev.filter((c) => c !== choice) : [...prev, choice]
+    );
+  }
+
+  function handleSubmitSelection() {
+    if (answered || !session || selected.length === 0) return;
+    const q = questions[session.remaining[session.currentIdx]];
+    if (!q.answers) return;
+    setAnswered(true);
+
+    const grade = gradeSelection(selected, q.answers);
+    const correctSet = new Set(q.answers.map(normalize));
+    const results: Record<string, 'correct' | 'wrong' | 'missed'> = {};
+    choices.forEach((c) => {
+      const isRight = correctSet.has(normalize(c));
+      if (selected.includes(c)) results[c] = isRight ? 'correct' : 'wrong';
+      else if (isRight) results[c] = 'missed';
+    });
+    setChoiceResult(results);
+    setCardClass(grade.isCorrect ? 'correct-state pop' : 'wrong-state shake');
+    markAnswer(grade.isCorrect);
+
+    if (grade.isCorrect) {
+      setTimeout(() => setPendingAdvance(true), 900);
+    }
   }
 
   function handleChoice(choice: string) {
@@ -566,6 +609,7 @@ export default function LearnEngine({ questions, slug }: Props) {
   if (qIdx === undefined) return null;
   const q = questions[qIdx];
   const isChoice = !!q.choices;
+  const isSelectMulti = isSelectMultiple(q);
   const trendSymbols = getTrendSymbols(q.choices);
   const progressPct = (session.currentIdx / session.remaining.length) * 100;
 
@@ -612,28 +656,76 @@ export default function LearnEngine({ questions, slug }: Props) {
 
         {isChoice ? (
           <>
-            <div className="mb-2.5 text-[11px] tracking-[0.12em] text-muted-foreground uppercase">Choose one:</div>
+            <div className="mb-2.5 text-[11px] tracking-[0.12em] text-muted-foreground uppercase">
+              {isSelectMulti ? 'Select all that apply:' : 'Choose one:'}
+            </div>
             <div>
               {choices.map((choice, i) => {
                 const r = choiceResult[choice];
+                const isPicked = isSelectMulti && selected.includes(choice);
                 const cls =
                   r === 'correct'
                     ? 'border-correct bg-correct/10 text-correct'
                     : r === 'wrong'
                     ? 'border-wrong bg-wrong/10 text-wrong'
+                    : r === 'missed'
+                    ? 'border-dashed border-correct bg-background text-correct'
+                    : isPicked
+                    ? 'border-primary bg-primary/10'
                     : 'border-border bg-background hover:border-muted-foreground/60 hover:bg-accent';
                 return (
                   <button
                     key={`${choice}-${i}`}
-                    className={`mb-2 w-full border px-4 py-3.5 text-left text-sm transition-colors disabled:cursor-default ${cls}`}
-                    onClick={() => handleChoice(choice)}
+                    className={`mb-2 w-full border px-4 py-3.5 text-left text-sm transition-colors disabled:cursor-default ${
+                      isSelectMulti ? 'flex items-center gap-3' : ''
+                    } ${cls}`}
+                    onClick={() => (isSelectMulti ? toggleChoice(choice) : handleChoice(choice))}
                     disabled={answered}
+                    aria-pressed={isSelectMulti ? isPicked : undefined}
                   >
-                    {choice}
+                    {isSelectMulti && (
+                      <span
+                        aria-hidden
+                        className={`flex size-4 flex-shrink-0 items-center justify-center border ${
+                          r === 'correct'
+                            ? 'border-correct bg-correct'
+                            : r === 'wrong'
+                            ? 'border-wrong bg-wrong'
+                            : isPicked
+                            ? 'border-primary bg-primary'
+                            : 'border-border'
+                        }`}
+                      >
+                        {r === 'wrong' ? (
+                          <X className="size-2.5 text-white" strokeWidth={3.5} />
+                        ) : (
+                          (isPicked || r === 'correct') && (
+                            <Check className="size-2.5 text-white" strokeWidth={3.5} />
+                          )
+                        )}
+                      </span>
+                    )}
+                    <span className="flex-1">{choice}</span>
+                    {r === 'missed' && (
+                      <span className="flex-shrink-0 text-[11px] tracking-[0.1em] uppercase">
+                        Missed
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
+            {isSelectMulti && !answered && (
+              <div className="mt-7 flex gap-3">
+                <Button
+                  className="flex-1"
+                  onClick={handleSubmitSelection}
+                  disabled={selected.length === 0}
+                >
+                  Check
+                </Button>
+              </div>
+            )}
           </>
         ) : (
           <>
@@ -696,7 +788,7 @@ export default function LearnEngine({ questions, slug }: Props) {
           </div>
         )}
 
-        {answered && isChoice && choiceResult[Object.keys(choiceResult).find(k => choiceResult[k] === 'wrong') || ''] && (
+        {answered && isChoice && Object.values(choiceResult).some((r) => r === 'wrong' || r === 'missed') && (
           <div className="mt-7 flex gap-3">
             <Button className="flex-1" onClick={advance}>
               Continue
