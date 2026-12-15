@@ -38,6 +38,8 @@ import AiGenerateModal from '@/components/AiGenerateModal';
 import {
   countBlanks,
   makeEditorQuestion,
+  hasCorrectAnswer,
+  selectedAnswers,
   type EditorQuestion,
   type EditorQuestionType,
 } from '@/lib/create-editor';
@@ -154,6 +156,7 @@ export default function SetBuilder({
             prompt: string;
             answer: string;
             choices?: string[];
+            answers?: string[];
           }[];
         };
       };
@@ -172,13 +175,21 @@ export default function SetBuilder({
           const type: EditorQuestionType =
             q.type === 'multiple_choice' ? 'multiple_choice' : 'fill_blank';
           const choices = q.choices ?? [];
+          // Keep select-multiple questions select-multiple, or saving the set
+          // would quietly turn them into single-answer questions
+          const answerIdxs =
+            type === 'multiple_choice' && Array.isArray(q.answers)
+              ? q.answers.map((a) => choices.indexOf(a)).filter((idx) => idx >= 0)
+              : [];
           return makeEditorQuestion({
             type,
             category: q.category,
             prompt: q.prompt,
             answer: q.answer,
             choices,
-            answerIdx: Math.max(0, choices.indexOf(q.answer)),
+            answerIdx: answerIdxs[0] ?? Math.max(0, choices.indexOf(q.answer)),
+            selectMultiple: answerIdxs.length > 0,
+            answerIdxs,
             expanded: i < 3,
           });
         })
@@ -214,13 +225,13 @@ export default function SetBuilder({
       return;
     }
     for (const q of questions) {
-      if (!q.prompt.trim() || !(q.type === 'multiple_choice' ? q.choices[q.answerIdx] : q.answer).trim()) {
+      if (!q.prompt.trim() || !hasCorrectAnswer(q)) {
         toast.error(`Question ${questions.indexOf(q) + 1} needs a prompt and answer.`);
         return;
       }
       if (q.type === 'multiple_choice') {
         const filled = q.choices.filter((c) => c.trim());
-        if (filled.length < 2 || !(q.choices[q.answerIdx] ?? '').trim()) {
+        if (filled.length < 2 || !hasCorrectAnswer(q)) {
           toast.error(`Multiple-choice question ${questions.indexOf(q) + 1} needs at least 2 choices and one marked correct.`);
           return;
         }
@@ -239,8 +250,11 @@ export default function SetBuilder({
               type: q.type,
               category: q.category,
               prompt: q.prompt,
-              answer: q.choices[q.answerIdx]?.trim() ?? '',
+              answer: q.selectMultiple
+                ? selectedAnswers(q).join(' | ')
+                : q.choices[q.answerIdx]?.trim() ?? '',
               choices: q.choices.map((c) => c.trim()).filter(Boolean),
+              ...(q.selectMultiple ? { answers: selectedAnswers(q) } : {}),
             }
           : {
               type: q.type,
@@ -551,7 +565,8 @@ function QuestionCard({
   const isMc = q.type === 'multiple_choice';
   const blanks = countBlanks(q.prompt);
   const answerParts = blanks > 1 ? q.answer.split(',') : [q.answer];
-  const answerInvalid = !q.prompt.trim() || !(isMc ? q.choices[q.answerIdx] : q.answer).trim();
+  const answerInvalid = !q.prompt.trim() || !hasCorrectAnswer(q);
+  const isMulti = isMc && q.selectMultiple;
 
   function commitNewCat() {
     const v = newCatDraft.trim();
@@ -578,7 +593,7 @@ function QuestionCard({
             {index}
           </span>
           <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] font-semibold tracking-[0.05em] text-secondary-foreground uppercase">
-            {isMc ? 'Multiple choice' : 'Written'}
+            {isMulti ? 'Select multiple' : isMc ? 'Multiple choice' : 'Written'}
           </span>
           {q.category.trim() && (
             <span className="hidden max-w-32 shrink-0 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary sm:inline">
@@ -693,16 +708,54 @@ function QuestionCard({
 
           {isMc ? (
             <div className="flex flex-col gap-1.5">
-              <span className={labelCls}>Choices — click the circle to mark the correct one</span>
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={q.selectMultiple}
+                onClick={() =>
+                  onPatch(
+                    q.selectMultiple
+                      ? { selectMultiple: false, answerIdx: q.answerIdxs[0] ?? q.answerIdx }
+                      : { selectMultiple: true, answerIdxs: [q.answerIdx] }
+                  )
+                }
+                className="flex items-center gap-2 self-start text-sm"
+              >
+                <span
+                  className={`flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                    q.selectMultiple
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border text-transparent'
+                  }`}
+                >
+                  <Check className="size-3" strokeWidth={3} />
+                </span>
+                Select all that apply (more than one correct answer)
+              </button>
+              <span className={labelCls}>
+                {q.selectMultiple
+                  ? 'Choices — tick every correct one'
+                  : 'Choices — click the circle to mark the correct one'}
+              </span>
               <div className="flex flex-col gap-1.5">
                 {q.choices.map((choice, ci) => (
                   <div key={ci} className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onPatch({ answerIdx: ci })}
+                      onClick={() =>
+                        q.selectMultiple
+                          ? onPatch({
+                              answerIdxs: q.answerIdxs.includes(ci)
+                                ? q.answerIdxs.filter((i2) => i2 !== ci)
+                                : [...q.answerIdxs, ci],
+                            })
+                          : onPatch({ answerIdx: ci })
+                      }
                       aria-label={`Mark choice ${ci + 1} correct`}
-                      className={`flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                        q.answerIdx === ci
+                      className={`flex size-5 shrink-0 items-center justify-center border transition-colors ${
+                        q.selectMultiple ? 'rounded-[4px]' : 'rounded-full'
+                      } ${
+                        (q.selectMultiple ? q.answerIdxs.includes(ci) : q.answerIdx === ci)
                           ? 'border-primary bg-primary text-primary-foreground'
                           : 'border-border text-transparent hover:border-primary/60'
                       }`}
@@ -726,6 +779,9 @@ function QuestionCard({
                           onPatch({
                             choices,
                             answerIdx: q.answerIdx === ci ? 0 : q.answerIdx > ci ? q.answerIdx - 1 : q.answerIdx,
+                            answerIdxs: q.answerIdxs
+                              .filter((i2) => i2 !== ci)
+                              .map((i2) => (i2 > ci ? i2 - 1 : i2)),
                           });
                         }}
                         className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
