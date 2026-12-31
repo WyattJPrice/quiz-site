@@ -3,21 +3,61 @@ import { Unzip, UnzipInflate, type UnzipFile } from 'fflate';
 /**
  * Offline games cache.
  *
- * The archive is fetched from a deliberately boring static path, expanded in
+ * Each archive is fetched from a deliberately boring static path, expanded in
  * the page, and written into the Cache API under a virtual prefix. A tiny
- * service worker (public/v/sw.js) serves that prefix only while the device is
- * offline, so the files are unreachable while online and the real URL never
- * changes.
+ * service worker (public/v/sw.js) serves those prefixes. Both archives are
+ * hidden while online.
  */
 
-const ZIP_PATH = '/a/2b7d3f9c.zip';
-const CACHE_NAME = 'study-offline-v1';
-const PREFIX = '/v/d/';
-const ARCHIVE_VERSION = 'cookieclicker-2.058';
-const VERSION_FILE = 'Version1/archive-version.txt';
+export type OfflineGameId = 'arcade' | 'cstimer';
 
-/** Virtual entry point for the extracted launcher. */
-export const GAMES_ENTRY = `${PREFIX}Version1/index.html`;
+interface ArchiveDef {
+  zipPath: string;
+  cacheName: string;
+  prefix: string;
+  version: string;
+  versionFile: string;
+  entryPath: string;
+  /** Hidden while online (online requests get a 404). */
+  stealth: boolean;
+}
+
+const ARCHIVES: Record<OfflineGameId, ArchiveDef> = {
+  // Game collection launcher (Cookie Clicker, Dino, Doodle Jump, GeoDash, …).
+  arcade: {
+    zipPath: '/a/2b7d3f9c.zip',
+    cacheName: 'study-offline-v1',
+    prefix: '/v/d/',
+    version: 'cookieclicker-2.058',
+    versionFile: 'Version1/archive-version.txt',
+    entryPath: 'Version1/index.html',
+    stealth: true,
+  },
+  // Standalone csTimer page, served at /v/c/Version1/index.html while offline.
+  cstimer: {
+    zipPath: '/a/9c2f4a71.zip',
+    cacheName: 'study-offline-cstimer-v1',
+    prefix: '/v/c/',
+    version: 'cstimer-offline-2026-12-31-simple-3d-v3',
+    versionFile: 'Version1/archive-version.txt',
+    entryPath: 'Version1/index.html',
+    stealth: true,
+  },
+};
+
+export function isStealthGame(game: OfflineGameId): boolean {
+  return ARCHIVES[game].stealth;
+}
+
+function encodedPath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+/** Virtual entry point for the extracted game page. */
+export function getGamesEntry(game: OfflineGameId): string {
+  const def = ARCHIVES[game];
+  return `${def.prefix}${encodedPath(def.entryPath)}`;
+}
 
 export interface GamesProgress {
   phase: 'download' | 'extract';
@@ -65,9 +105,8 @@ function mimeFor(path: string): string {
   return MIME[ext] ?? 'application/octet-stream';
 }
 
-function cacheKey(path: string): string {
-  const encoded = path.split('/').map(encodeURIComponent).join('/');
-  return new URL(PREFIX + encoded, window.location.origin).href;
+function cacheKey(prefix: string, path: string): string {
+  return new URL(prefix + encodedPath(path), window.location.origin).href;
 }
 
 function normalizePath(name: string): string | null {
@@ -89,24 +128,26 @@ function concat(parts: Uint8Array[], size: number): Uint8Array {
 }
 
 /** True when the archive has been fully expanded into the cache. */
-export async function hasGames(): Promise<boolean> {
+export async function hasGames(game: OfflineGameId): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
+  const def = ARCHIVES[game];
   try {
-    const cache = await caches.open(CACHE_NAME);
-    return !!(await cache.match(cacheKey('Version1/index.html')));
+    const cache = await caches.open(def.cacheName);
+    return !!(await cache.match(cacheKey(def.prefix, def.entryPath)));
   } catch {
     return false;
   }
 }
 
 /** True when the cached archive matches the version this build expects. */
-export async function isCurrentGames(): Promise<boolean> {
+export async function isCurrentGames(game: OfflineGameId): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
+  const def = ARCHIVES[game];
   try {
-    const cache = await caches.open(CACHE_NAME);
-    const response = await cache.match(cacheKey(VERSION_FILE));
+    const cache = await caches.open(def.cacheName);
+    const response = await cache.match(cacheKey(def.prefix, def.versionFile));
     if (!response) return false;
-    return (await response.text()).trim() === ARCHIVE_VERSION;
+    return (await response.text()).trim() === def.version;
   } catch {
     return false;
   }
@@ -114,8 +155,11 @@ export async function isCurrentGames(): Promise<boolean> {
 
 let workerPromise: Promise<ServiceWorkerRegistration> | null = null;
 
-function waitForActivation(registration: ServiceWorkerRegistration): Promise<void> {
-  if (registration.active) return Promise.resolve();
+function waitForActivation(
+  registration: ServiceWorkerRegistration,
+  waitForUpdate = false
+): Promise<void> {
+  if (!waitForUpdate && registration.active) return Promise.resolve();
   const worker = registration.installing ?? registration.waiting;
   if (!worker) return Promise.resolve();
   return new Promise((resolve) => {
@@ -131,7 +175,7 @@ function waitForActivation(registration: ServiceWorkerRegistration): Promise<voi
 }
 
 /**
- * Register (or reuse) the worker that serves the archive. Its scope is `/v/`,
+ * Register (or reuse) the worker that serves the archives. Its scope is `/v/`,
  * never `/`, so it cannot control or reload the actual site pages.
  */
 export function ensureWorker(): Promise<ServiceWorkerRegistration> {
@@ -144,6 +188,18 @@ export function ensureWorker(): Promise<ServiceWorkerRegistration> {
       // (calling register() while offline triggers an update check).
       const existing = await navigator.serviceWorker.getRegistration('/v/');
       if (existing) {
+        // Online: pick up a newly deployed worker (e.g. one that serves a new
+        // archive prefix) before relying on the registration.
+        if (navigator.onLine) {
+          try {
+            await existing.update();
+            if (existing.installing || existing.waiting) {
+              await waitForActivation(existing, true);
+            }
+          } catch {
+            // Offline or update check failed; keep the current worker.
+          }
+        }
         await waitForActivation(existing);
         return existing;
       }
@@ -160,8 +216,8 @@ export function ensureWorker(): Promise<ServiceWorkerRegistration> {
 
 /**
  * Tell the worker whether the page considers the device offline. The worker
- * still refuses to serve the archive while it sees a live connection; this
- * hint covers platforms where workers misreport navigator.onLine.
+ * still refuses to serve the stealth archive while it sees a live connection;
+ * this hint covers platforms where workers misreport navigator.onLine.
  */
 export async function setArchiveOffline(offline: boolean): Promise<void> {
   try {
@@ -183,34 +239,44 @@ export async function setArchiveOffline(offline: boolean): Promise<void> {
   }
 }
 
-let pending: Promise<void> | null = null;
+const pending = new Map<OfflineGameId, Promise<void>>();
 
 /**
- * Download and expand the games archive. Safe to call repeatedly: concurrent
+ * Download and expand a games archive. Safe to call repeatedly: concurrent
  * calls share one task and completed caches are reused.
  */
-export function ensureGames(onProgress?: (progress: GamesProgress) => void): Promise<void> {
-  if (!pending) {
-    pending = run(onProgress).finally(() => {
-      pending = null;
+export function ensureGames(
+  game: OfflineGameId,
+  onProgress?: (progress: GamesProgress) => void
+): Promise<void> {
+  let task = pending.get(game);
+  if (!task) {
+    task = run(game, onProgress).finally(() => {
+      pending.delete(game);
     });
+    pending.set(game, task);
   }
-  return pending;
+  return task;
 }
 
-async function run(onProgress?: (progress: GamesProgress) => void): Promise<void> {
+async function run(
+  game: OfflineGameId,
+  onProgress?: (progress: GamesProgress) => void
+): Promise<void> {
   if (typeof caches === 'undefined' || typeof window === 'undefined') {
     throw new Error('Cache API is unavailable');
   }
 
   await ensureWorker();
 
-  if (await isCurrentGames()) {
+  const def = ARCHIVES[game];
+
+  if (await isCurrentGames(game)) {
     onProgress?.({ phase: 'extract', loaded: 0, total: 0, files: 0 });
     return;
   }
 
-  const response = await fetch(ZIP_PATH, {
+  const response = await fetch(def.zipPath, {
     cache: 'no-store',
     credentials: 'same-origin',
   });
@@ -220,8 +286,8 @@ async function run(onProgress?: (progress: GamesProgress) => void): Promise<void
 
   // Replace the old archive only after the new download is available. An
   // offline or failed attempt must leave an older playable cache untouched.
-  await caches.delete(CACHE_NAME);
-  const cache = await caches.open(CACHE_NAME);
+  await caches.delete(def.cacheName);
+  const cache = await caches.open(def.cacheName);
 
   const total = Number(response.headers.get('content-length') ?? 0) || 0;
 
@@ -275,7 +341,10 @@ async function run(onProgress?: (progress: GamesProgress) => void): Promise<void
       }
 
       files += 1;
-      queueWrite(cacheKey(path), new Blob([bytes as unknown as BlobPart], { type: mimeFor(path) }));
+      queueWrite(
+        cacheKey(def.prefix, path),
+        new Blob([bytes as unknown as BlobPart], { type: mimeFor(path) })
+      );
       onProgress?.({ phase: 'extract', loaded: size, total: 0, files });
     };
 
@@ -308,7 +377,7 @@ async function run(onProgress?: (progress: GamesProgress) => void): Promise<void
   await writeChain;
   if (writeError) throw writeError;
 
-  if (!(await isCurrentGames())) {
+  if (!(await isCurrentGames(game))) {
     throw new Error('Archive did not contain the expected game set');
   }
 

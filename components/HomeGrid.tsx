@@ -258,6 +258,16 @@ export default function HomeGrid({
                   window.dispatchEvent(new Event('study:games'));
                 });
               }
+              // Hidden csTimer launcher: exact code, and only while offline.
+              if (value === '0001') {
+                void isOffline().then((offline) => {
+                  if (!offline) return;
+                  setQuery('');
+                  window.dispatchEvent(
+                    new CustomEvent('study:games', { detail: { game: 'cstimer' } })
+                  );
+                });
+              }
             }}
             placeholder="Search quizzes…"
             className="h-9 pl-9 text-sm"

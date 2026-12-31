@@ -4,75 +4,84 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import {
-  GAMES_ENTRY,
   ensureGames,
   ensureWorker,
+  getGamesEntry,
   hasGames,
   isCurrentGames,
   setArchiveOffline,
+  type OfflineGameId,
 } from '@/lib/offline-games';
 import { isOffline } from '@/lib/offline-status';
 
 /**
- * Hidden offline games overlay.
+ * Hidden games overlay.
  *
- * Ctrl+Shift+G (closed) downloads and caches the archive; Ctrl+Shift+G (open)
- * destroys the overlay. Typing 0000 into the quiz search box opens it, but only
- * while the browser is offline. Any return to the online state tears the whole
- * overlay out of the DOM.
+ * Ctrl+Shift+G (closed) downloads and caches the stealth game collection;
+ * Ctrl+Shift+C does the same for csTimer. When open, either shortcut destroys
+ * the overlay. Typing 0000 opens the collection while offline; typing 0001
+ * does the same for csTimer. Both games are torn out of the DOM when the
+ * browser returns online.
  */
 
 const OPEN_EVENT = 'study:games';
 
+const SHORTCUT_GAMES: Record<string, OfflineGameId> = {
+  g: 'arcade',
+  c: 'cstimer',
+};
+
+const ALL_GAMES: OfflineGameId[] = ['arcade', 'cstimer'];
+
 export default function OfflineGames() {
   const [mounted, setMounted] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<OfflineGameId | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
-  const openRef = useRef(false);
-  const busyRef = useRef(false);
+  const openRef = useRef<OfflineGameId | null>(null);
+  const busyRef = useRef<Set<OfflineGameId>>(new Set());
   const shortcutRef = useRef<(event: KeyboardEvent) => void>(() => {});
 
   const close = useCallback(() => {
     if (!openRef.current) return;
-    openRef.current = false;
-    setOpen(false);
+    openRef.current = null;
+    setOpen(null);
     void setArchiveOffline(false);
   }, []);
 
-  const openOverlay = useCallback(async () => {
-    if (openRef.current) return;
+  const openOverlay = useCallback(async (game: OfflineGameId) => {
+    if (openRef.current === game) return;
     try {
-      if (!(await hasGames())) return;
+      if (!(await hasGames(game))) return;
       // The caller has already established that the device is offline.
       await setArchiveOffline(true);
-      openRef.current = true;
-      setOpen(true);
+      openRef.current = game;
+      setOpen(game);
     } catch {
       // Stay invisible if anything is missing.
     }
   }, []);
 
-  const prepare = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
+  const prepare = useCallback(async (game: OfflineGameId) => {
+    if (busyRef.current.has(game)) return;
+    busyRef.current.add(game);
 
-    const id = 'offline-prep';
+    const id = `offline-prep-${game}`;
     let lastShown = 0;
 
     try {
-      if (await isCurrentGames()) {
+      if (await isCurrentGames(game)) {
         toast.success('Offline content ready', { duration: 1200 });
         return;
       }
 
-      const hadArchive = await hasGames();
+      const hadArchive = await hasGames(game);
       toast.loading(
         hadArchive ? 'Updating offline content…' : 'Preparing offline content…',
         { id, duration: Infinity }
       );
 
       try {
-        await ensureGames((progress) => {
+        await ensureGames(game, (progress) => {
           const now = Date.now();
           if (now - lastShown < 250) return;
           lastShown = now;
@@ -96,7 +105,7 @@ export default function OfflineGames() {
         );
       }
     } finally {
-      busyRef.current = false;
+      busyRef.current.delete(game);
     }
   }, []);
 
@@ -104,7 +113,8 @@ export default function OfflineGames() {
     (event: KeyboardEvent) => {
       if (event.altKey || event.metaKey) return;
       if (!event.ctrlKey || !event.shiftKey) return;
-      if ((event.key || '').toLowerCase() !== 'g') return;
+      const game = SHORTCUT_GAMES[(event.key || '').toLowerCase()];
+      if (!game) return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -113,7 +123,7 @@ export default function OfflineGames() {
         close();
         return;
       }
-      void prepare();
+      void prepare(game);
     },
     [close, prepare]
   );
@@ -144,19 +154,29 @@ export default function OfflineGames() {
         // Nothing to clean up.
       }
 
-      // Moving the worker to a narrower scope needs one online visit. If the
-      // archive is already downloaded, install it now so offline still works.
+      // Moving the worker to a narrower scope needs one online visit. If an
+      // archive is already downloaded, install it now so it still works.
       try {
-        if (navigator.onLine && (await hasGames())) await ensureWorker();
+        if (navigator.onLine) {
+          for (const game of ALL_GAMES) {
+            if (await hasGames(game)) {
+              await ensureWorker();
+              break;
+            }
+          }
+        }
       } catch {
         // Retried on the next download or open.
       }
     })();
 
     const onKeyDown = (event: KeyboardEvent) => shortcutRef.current(event);
-    const onOnline = () => close();
-    const onOpenRequest = () => {
-      void openOverlay();
+    const onOnline = () => {
+      if (openRef.current) close();
+    };
+    const onOpenRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ game?: OfflineGameId }>).detail;
+      void openOverlay(detail?.game ?? 'arcade');
     };
 
     document.addEventListener('keydown', onKeyDown, true);
@@ -170,9 +190,9 @@ export default function OfflineGames() {
     };
   }, [close, openOverlay]);
 
-  // Reconnection must tear the games down with no user input. The `online`
-  // event can be missing (virtual adapters keep navigator.onLine true), so poll
-  // the real connection state while the overlay is up.
+  // Reconnection must tear the game down with no user input. The
+  // `online` event can be missing (virtual adapters keep navigator.onLine
+  // true), so poll the real connection state while the overlay is up.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -232,12 +252,12 @@ export default function OfflineGames() {
     <div className="fixed inset-0 z-[200] bg-black">
       <iframe
         ref={frameRef}
-        src={GAMES_ENTRY}
+        src={getGamesEntry(open)}
         title="Offline content"
         onLoad={bindFrame}
         className="h-full w-full border-0"
         sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads allow-pointer-lock"
-        allow="fullscreen; autoplay; gamepad"
+        allow="bluetooth; fullscreen; autoplay; gamepad"
       />
       <button
         type="button"

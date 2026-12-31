@@ -1,12 +1,14 @@
 /*
- * Minimal service worker for the cached offline archive.
+ * Minimal service worker for the cached game archives.
  *
- * Only the virtual prefix below is handled. While the device is online every
- * request to that prefix resolves to a 404, so the cached files stay invisible.
- * Nothing else on the site is intercepted.
+ * Only the virtual prefixes below are handled. Both archives resolve to a 404
+ * while the device is online, so their cached files stay invisible. Nothing
+ * else on the site is intercepted.
  */
-const CACHE_NAME = 'study-offline-v1';
-const PREFIX = '/v/d/';
+const ARCHIVES = {
+  '/v/d/': { cache: 'study-offline-v1', stealth: true },
+  '/v/c/': { cache: 'study-offline-cstimer-v1', stealth: true },
+};
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -37,19 +39,27 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.origin !== self.location.origin) return;
-  if (url.pathname !== PREFIX.slice(0, -1) && !url.pathname.startsWith(PREFIX)) return;
 
-  event.respondWith(serve(event.request));
+  let archive = null;
+  for (const prefix of Object.keys(ARCHIVES)) {
+    if (url.pathname === prefix.slice(0, -1) || url.pathname.startsWith(prefix)) {
+      archive = ARCHIVES[prefix];
+      break;
+    }
+  }
+  if (!archive) return;
+
+  event.respondWith(serve(event.request, archive));
 });
 
-async function serve(request) {
-  // Stealth rule: no archive files exist while online.
-  if (!offlineHint && self.navigator.onLine !== false) {
+async function serve(request, archive) {
+  // Stealth rule: neither archive has files while online.
+  if (archive.stealth && !offlineHint && self.navigator.onLine !== false) {
     return notFound();
   }
 
   try {
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(archive.cache);
     const cached = await cache.match(request, { ignoreSearch: true });
     if (cached) return cached;
   } catch {
